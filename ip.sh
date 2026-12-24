@@ -2732,32 +2732,12 @@ probe_ai_meta() {
     local stack="$1" out="$2"
     local mth
     mth=$(check_dns_unlock_method "www.meta.ai")
-    local ai_f="${out}.ai" ig_f="${out}.ig"
 
-    (
-        curl_s "$stack" "https://www.meta.ai/" -sSL --max-time 10 -A "Twitterbot/1.0" \
-            -H "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8" \
-            -H "Accept-Language: en-US,en;q=0.9" \
-            -w "\n%{http_code}" >"$ai_f" 2>/dev/null || true
-    ) &
-    (
-        curl_s "$stack" "https://www.instagram.com/" -sSL --max-time 10 -A "$UA_CHROME" \
-            -H "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8" \
-            -H "Accept-Language: en-US,en;q=0.9" \
-            -H "Sec-CH-UA: $SEC_CH_UA" -H "Sec-CH-UA-Mobile: ?0" -H 'Sec-CH-UA-Platform: "Windows"' \
-            -H "Sec-Fetch-Dest: document" -H "Sec-Fetch-Mode: navigate" -H "Sec-Fetch-Site: none" >"$ig_f" 2>/dev/null || true
-    ) &
-    wait
-
-    local resp="" ig_body="" code="" body="" meta_cc="" is_allowed="" tos_reg=""
-    [[ -f "$ai_f" ]] && resp=$(cat "$ai_f")
-    [[ -f "$ig_f" ]] && ig_body=$(cat "$ig_f")
-    rm -f "$ai_f" "$ig_f"
-
-    if [[ -n "$ig_body" ]]; then
-        meta_cc=$(printf '%s' "$ig_body" | sed -n 's/.*"PolarisSiteData",\[\],{"country_code":"\([A-Z]\{2\}\)".*/\1/p' | head -n 1)
-        [[ -z "$meta_cc" ]] && meta_cc=$(printf '%s' "$ig_body" | grep -oE '"country_code":"[A-Z]{2}"' | head -n 1 | cut -d'"' -f4)
-    fi
+    local resp="" code="" body="" meta_cc="" is_allowed="" block_reason="" tos_reg=""
+    resp=$(curl_s "$stack" "https://www.meta.ai/" -sSL --max-time 10 -A "Twitterbot/1.0" \
+        -H "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8" \
+        -H "Accept-Language: en-US,en;q=0.9" \
+        -w "\n%{http_code}" 2>/dev/null || true)
 
     if [[ -n "$resp" ]]; then
         code=$(printf '%s' "$resp" | tail -n 1 | tr -d '\r')
@@ -2765,39 +2745,41 @@ probe_ai_meta() {
     fi
     if [[ -n "$body" ]]; then
         is_allowed=$(printf '%s' "$body" | grep -oE '\\?"isAllowed\\?":(true|false)' | head -n 1 | grep -oE '(true|false)' || true)
-        if [[ -z "$meta_cc" ]]; then
-            tos_reg=$(printf '%s' "$body" | sed -n 's/.*\\"isAllowed\\":[^,]*,\\"blockReason\\":[^,]*,\\"tosRegion\\":\\"\([A-Z]\{2\}\)\\".*/\1/p' | head -n 1)
-            [[ "$tos_reg" == "UK" ]] && tos_reg="GB"
-            [[ "$tos_reg" != "EU" ]] && meta_cc="$tos_reg"
-        fi
+        block_reason=$(printf '%s' "$body" | sed -nE 's/.*\\?"blockReason\\?":\\?"([^"\\]+)\\?".*/\1/p' | head -n 1 || true)
+        tos_reg=$(printf '%s' "$body" | sed -nE 's/.*\\?"isAllowed\\?":[^,]*,\\?"blockReason\\?":[^,]*,\\?"tosRegion\\?":\\?"([A-Z]{2,5})\\?".*/\1/p' | head -n 1 || true)
+        [[ -z "$tos_reg" ]] && tos_reg=$(printf '%s' "$body" | sed -nE 's/.*\\?"tosRegion\\?":\\?"([A-Z]{2,5})\\?".*/\1/p' | head -n 1 || true)
+        [[ "$tos_reg" == "UK" ]] && tos_reg="GB"
+        meta_cc="$tos_reg"
     fi
 
+    local extra="${block_reason:-$meta_cc}"
+
     if [[ "$meta_cc" == "CN" ]]; then
-        write_media_res "$out" "cn" "CN" "" "CN"
+        write_media_res "$out" "cn" "CN" "" "$extra"
         return
     fi
 
     if [[ -z "$code" || "$code" == "000" ]]; then
-        write_media_res "$out" "bad" "$meta_cc" "" "$meta_cc"
+        write_media_res "$out" "bad" "$meta_cc" "" "$extra"
         return
     fi
 
     case "$meta_cc" in
         HK|MO|RU|BY|IR|KP|SY|CU)
-            write_media_res "$out" "no" "$meta_cc" "" "$meta_cc"
+            write_media_res "$out" "no" "$meta_cc" "" "$extra"
             return ;;
     esac
 
-    if [[ "$is_allowed" == "false" || "$body" == *"AbraGeoBlockedErrorRoot"* || "${body,,}" == *"not yet available in your country"* ]]; then
-        write_media_res "$out" "no" "$meta_cc" "" "$meta_cc"
+    if [[ "$is_allowed" == "false" || -n "$block_reason" || "$body" == *"AbraGeoBlockedErrorRoot"* || "${body,,}" == *"not yet available in your country"* ]]; then
+        write_media_res "$out" "no" "$meta_cc" "" "$extra"
     elif [[ "$is_allowed" == "true" || ( "$code" == "200" && ( "$body" == *"KadabraRootContainer"* || "$body" == *"AbraRoot"* ) ) ]]; then
-        write_media_res "$out" "yes" "$meta_cc" "$mth" "$meta_cc"
+        write_media_res "$out" "yes" "$meta_cc" "$mth" "$extra"
     elif [[ "$code" == "403" || "$code" == "451" ]]; then
-        write_media_res "$out" "no" "$meta_cc" "" "$meta_cc"
+        write_media_res "$out" "no" "$meta_cc" "" "$extra"
     elif [[ "$code" == "429" ]]; then
-        write_media_res "$out" "limited" "$meta_cc" "" "$meta_cc"
+        write_media_res "$out" "limited" "$meta_cc" "" "$extra"
     else
-        write_media_res "$out" "bad" "$meta_cc" "" "$meta_cc"
+        write_media_res "$out" "bad" "$meta_cc" "" "$extra"
     fi
 }
 
@@ -5441,7 +5423,12 @@ inspect_ip() {
     fi
     if [[ -f "$dir/a_meta" ]]; then
         IFS='|' read -r _ meta_cc _ _ <"$dir/a_meta"
-        [[ -n "$meta_cc" ]] && meta_name=$(iso2_to_display_name "$meta_cc")
+        case "$meta_cc" in
+            ROW) [[ "$LANG_CODE" == "en" ]] && meta_name="Rest of World (meta.ai)" || meta_name="其他地区 (meta.ai)" ;;
+            EU)  [[ "$LANG_CODE" == "en" ]] && meta_name="European Union (meta.ai)" || meta_name="欧盟 (meta.ai)" ;;
+            "")  meta_name="" ;;
+            *)   meta_name=$(iso2_to_display_name "$meta_cc") ;;
+        esac
     fi
 
     # Native vs Broadcast (Authoritative RIR primary/subnet country vs actual GeoIP country)
@@ -5889,6 +5876,8 @@ inspect_ip() {
         if [[ -n "$meta_cc" ]]; then
             if [[ "$meta_cc" == "CN" && "$cc" != "CN" ]]; then
                 print_s1_wrapped "${L[s1_mgeo]}" "[${meta_cc}]${meta_name}" "${Font_Red}${Font_B}"
+            elif [[ "$meta_cc" == "ROW" || "$meta_cc" == "EU" ]]; then
+                print_s1_wrapped "${L[s1_mgeo]}" "[${meta_cc}] ${meta_name}" "$Font_Green"
             elif [[ -n "$cc" && "$meta_cc" != "$cc" ]]; then
                 case "$meta_cc" in
                     CN|HK|MO|RU|BY|IR|KP|SY|CU)
